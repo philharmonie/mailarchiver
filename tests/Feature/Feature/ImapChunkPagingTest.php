@@ -24,11 +24,17 @@ function fakeFolder(int $messageCount, array $undeletable = []): object
     $state->sizes = [];
     $state->remaining = [];
     $state->take = 0;
+    $state->bodiesFetched = 0;
 
     for ($uid = 1; $uid <= $messageCount; $uid++) {
         $message = Mockery::mock(Message::class);
         $message->shouldReceive('getUid')->andReturn($uid);
         $message->shouldReceive('getMessageId')->andReturn("<mail-{$uid}@example.com>");
+        $message->shouldReceive('parseBody')->andReturnUsing(function () use ($state, $message) {
+            $state->bodiesFetched++;
+
+            return $message;
+        });
         $message->shouldReceive('delete')->andReturnUsing(function () use ($state, $uid, $undeletable) {
             if (in_array($uid, $undeletable, true)) {
                 throw new RuntimeException('message stays on the server');
@@ -47,6 +53,7 @@ function fakeFolder(int $messageCount, array $undeletable = []): object
 
     $query = Mockery::mock(WhereQuery::class);
     $query->shouldReceive('whereAll')->andReturnSelf();
+    $query->shouldReceive('setFetchBody')->with(false)->andReturnSelf();
     $query->shouldReceive('count')->andReturn($messageCount);
     $query->shouldReceive('limit')->andReturnUsing(function (int $count, int $page) use ($state, &$query) {
         $state->take = $count;
@@ -146,4 +153,46 @@ test('a folder nothing is deleted from is still paged forward', function () {
     expect($archived)->toHaveCount(60)
         ->and($folder->remaining)->toHaveCount(60)
         ->and($folder->pages)->toBe([1, 2, 3]);
+});
+
+test('mail already in the archive is skipped without fetching its body', function () {
+    $account = ImapAccount::factory()->create([
+        'username' => 'contact@testdomain.com',
+        'folder' => 'INBOX',
+        'delete_after_archive' => false,
+    ]);
+
+    // A folder that keeps its mail: the first 50 were archived by earlier runs.
+    foreach (range(1, 50) as $uid) {
+        Email::factory()->create(['message_id' => "<mail-{$uid}@example.com>"]);
+    }
+
+    $folder = fakeFolder(60);
+
+    $archived = serviceFor($folder->client, $account)->fetchAndArchiveEmails();
+
+    // Only the ten new ones were downloaded and archived.
+    expect($archived)->toHaveCount(10)
+        ->and($folder->bodiesFetched)->toBe(10)
+        ->and($folder->pages)->toBe([1, 2, 3]);
+});
+
+test('known mail is still deleted from a shrinking folder', function () {
+    $account = ImapAccount::factory()->create([
+        'username' => 'archive@testdomain.com',
+        'folder' => 'Backfill/INBOX',
+        'delete_after_archive' => true,
+    ]);
+
+    foreach (range(1, 30) as $uid) {
+        Email::factory()->create(['message_id' => "<mail-{$uid}@example.com>"]);
+    }
+
+    $folder = fakeFolder(30);
+
+    $archived = serviceFor($folder->client, $account)->fetchAndArchiveEmails();
+
+    expect($archived)->toBeEmpty()
+        ->and($folder->bodiesFetched)->toBe(0)
+        ->and($folder->remaining)->toBeEmpty();
 });

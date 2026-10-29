@@ -117,8 +117,12 @@ class ImapService
         $stuckOffset = 0;
 
         while ($current < $totalMessages) {
-            // Fetch next chunk of messages
-            $chunkQuery = $folder->query()->whereAll();
+            // Fetch next chunk of messages - headers only. A folder that keeps
+            // its mail hands back the same messages on every run, and loading
+            // their bodies just to find them already archived is what made a
+            // run take minutes and half a gigabyte. archiveMessage() fetches
+            // the body of what is actually new.
+            $chunkQuery = $folder->query()->whereAll()->setFetchBody(false);
 
             // Apply limit to chunk. Mail that refused to be deleted stays at
             // the head of a shrinking folder, so ask for it *and* a full chunk
@@ -208,12 +212,16 @@ class ImapService
                 'total' => $totalMessages,
             ]);
 
+            $knownMessageIds = $this->archivedMessageIds($messages);
+
             foreach ($messages as $message) {
                 $current++;
                 $attemptedUids[$message->getUid()] = true;
 
                 try {
-                    $email = $this->archiveMessage($message);
+                    $email = isset($knownMessageIds[(string) $message->getMessageId()])
+                        ? null
+                        : $this->archiveMessage($message);
 
                     // If null, email is a duplicate (already archived)
                     if (! $email) {
@@ -341,6 +349,9 @@ class ImapService
      */
     protected function archiveMessage(Message $message): ?\App\Models\Email
     {
+        // The chunk was fetched without bodies
+        $message->parseBody();
+
         // Use the IMAP-specific parser that properly extracts headers
         $email = $this->emailParser->parseAndStoreFromImap($message);
 
@@ -353,6 +364,34 @@ class ImapService
         $email->update(['imap_account_id' => $this->currentAccount->id]);
 
         return $email;
+    }
+
+    /**
+     * The message ids of a chunk that are already in the archive, in one query.
+     *
+     * Only an exact match counts, the same one the parser's own duplicate
+     * check makes - a message id that was cut to fit its column does not
+     * match here and simply takes the long way through the parser.
+     *
+     * @param  iterable<Message>  $messages
+     * @return array<string, int>
+     */
+    protected function archivedMessageIds(iterable $messages): array
+    {
+        $messageIds = collect($messages)
+            ->map(fn (Message $message) => (string) $message->getMessageId())
+            ->filter()
+            ->values();
+
+        if ($messageIds->isEmpty()) {
+            return [];
+        }
+
+        return \App\Models\Email::query()
+            ->whereIn('message_id', $messageIds)
+            ->pluck('message_id')
+            ->flip()
+            ->all();
     }
 
     /**
