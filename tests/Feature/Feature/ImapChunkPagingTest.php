@@ -196,3 +196,73 @@ test('known mail is still deleted from a shrinking folder', function () {
         ->and($folder->bodiesFetched)->toBe(0)
         ->and($folder->remaining)->toBeEmpty();
 });
+
+test('a message is let go before the body of the next one is loaded', function () {
+    $account = ImapAccount::factory()->create([
+        'username' => 'contact@testdomain.com',
+        'folder' => 'INBOX',
+        'delete_after_archive' => false,
+    ]);
+
+    // Plain objects instead of mocks: Mockery remembers what it was called
+    // with, which would keep every message alive.
+    $state = new stdClass;
+    $state->loaded = [];
+    $state->mostAlive = 0;
+    $newMessage = fn (int $uid): Message => new class($uid, $state) extends Message
+    {
+        // Points back at itself, as the attachments of a real message do.
+        public Message $self;
+
+        public function __construct(public int $number, public stdClass $state)
+        {
+            $this->self = $this;
+        }
+
+        public function getUid(): int
+        {
+            return $this->number;
+        }
+
+        public function getMessageId(): string
+        {
+            return "<mail-{$this->number}@example.com>";
+        }
+
+        public function parseBody(): Message
+        {
+            $this->state->loaded[] = WeakReference::create($this);
+            $alive = array_filter($this->state->loaded, fn (WeakReference $message) => $message->get() !== null);
+            $this->state->mostAlive = max($this->state->mostAlive, count($alive));
+
+            return $this;
+        }
+    };
+
+    $query = Mockery::mock(WhereQuery::class);
+    $query->shouldReceive('whereAll', 'setFetchBody', 'limit')->andReturnSelf();
+    $query->shouldReceive('count')->andReturn(25);
+    $query->shouldReceive('get')->andReturnUsing(fn () => MessageCollection::make(array_map($newMessage, range(1, 25))));
+    $folder = Mockery::mock(Folder::class);
+    $folder->shouldReceive('query')->andReturn($query);
+    $client = Mockery::mock(Client::class);
+    $client->shouldReceive('getFolder')->andReturn($folder);
+    $client->shouldReceive('isConnected')->andReturn(false);
+
+    $service = new ImapService(new class extends EmailParserService
+    {
+        public function __construct() {}
+
+        public function parseAndStoreFromImap(Message $message): ?Email
+        {
+            return Email::factory()->create(['message_id' => $message->getMessageId(), 'size_bytes' => 100]);
+        }
+    });
+    foreach (['client' => $client, 'currentAccount' => $account] as $name => $value) {
+        (new ReflectionProperty(ImapService::class, $name))->setValue($service, $value);
+    }
+
+    expect($service->fetchAndArchiveEmails())->toHaveCount(25)
+        ->and($state->loaded)->toHaveCount(25)
+        ->and($state->mostAlive)->toBe(1);
+});

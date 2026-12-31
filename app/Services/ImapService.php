@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\AuditLog;
+use App\Models\Email;
 use App\Models\ImapAccount;
 use Illuminate\Support\Facades\Log;
 use Webklex\PHPIMAP\Client;
@@ -214,7 +216,11 @@ class ImapService
 
             $knownMessageIds = $this->archivedMessageIds($messages);
 
-            foreach ($messages as $message) {
+            // Take each message out of the chunk instead of looping over it. Once
+            // its body is loaded a message takes about four times its size, and
+            // the collection would hold on to every one of them until the chunk
+            // is done: 25 mails of 10 MB were enough to exceed 1 GB.
+            while (($message = $messages->shift()) !== null) {
                 $current++;
                 $attemptedUids[$message->getUid()] = true;
 
@@ -278,7 +284,7 @@ class ImapService
                             ]);
 
                             // Audit log for deletion
-                            \App\Models\AuditLog::log($email, 'deleted_from_server', 'Email deleted from IMAP server after successful archival');
+                            AuditLog::log($email, 'deleted_from_server', 'Email deleted from IMAP server after successful archival');
                         } catch (\Exception $deleteError) {
                             // Log deletion error but don't fail the archival
                             Log::error('Failed to delete email from server after archival', [
@@ -312,15 +318,14 @@ class ImapService
                     }
                 }
 
-                // Free message memory after processing
-                unset($message);
+                // Free message memory after processing. Its parts point back at
+                // it, so without collecting cycles it would stay.
+                unset($message, $email);
+                gc_collect_cycles();
             }
 
             // Free chunk memory
             unset($messages);
-
-            // Force garbage collection after each chunk
-            gc_collect_cycles();
 
             $offset += $currentChunkSize;
 
@@ -345,9 +350,9 @@ class ImapService
     /**
      * Archive a single IMAP message
      *
-     * @return \App\Models\Email|null Returns null if email is a duplicate
+     * @return Email|null Returns null if email is a duplicate
      */
-    protected function archiveMessage(Message $message): ?\App\Models\Email
+    protected function archiveMessage(Message $message): ?Email
     {
         // The chunk was fetched without bodies
         $message->parseBody();
@@ -387,7 +392,7 @@ class ImapService
             return [];
         }
 
-        return \App\Models\Email::query()
+        return Email::query()
             ->whereIn('message_id', $messageIds)
             ->pluck('message_id')
             ->flip()
