@@ -1,5 +1,11 @@
 <?php
 
+use Webklex\PHPIMAP\Attachment;
+use Webklex\PHPIMAP\Attribute;
+use Webklex\PHPIMAP\Header;
+use Webklex\PHPIMAP\Message;
+use Webklex\PHPIMAP\Support\AttachmentCollection;
+
 /**
  * A mail with an attachment, encoded the way a mail client encodes one:
  * base64 in lines of 76, CRLF throughout.
@@ -36,21 +42,21 @@ function mailWithAttachment(string $payload, string $messageId = '<attached@exam
  * The mail as it arrives over IMAP: webklex hands over the raw bytes and the
  * attachments it found in them, which is the pair the parser works from.
  */
-function imapMessageFor(string $raw, string $attachmentPayload, string $messageId = '<attached@example.com>'): Webklex\PHPIMAP\Message
+function imapMessageFor(string $raw, string $attachmentPayload, string|Attribute $messageId = '<attached@example.com>'): Message
 {
     [$rawHeader, $rawBody] = explode("\r\n\r\n", $raw, 2);
 
-    $header = Mockery::mock(Webklex\PHPIMAP\Header::class);
+    $header = Mockery::mock(Header::class);
     $header->raw = $rawHeader;
 
-    $attachment = Mockery::mock(Webklex\PHPIMAP\Attachment::class);
+    $attachment = Mockery::mock(Attachment::class);
     $attachment->shouldReceive('getContent')->andReturn($attachmentPayload);
     $attachment->shouldReceive('getName')->andReturn('report.pdf');
     $attachment->shouldReceive('getMimeType')->andReturn('application/pdf');
     $attachment->shouldReceive('getId')->andReturn(null);
     $attachment->shouldReceive('getDisposition')->andReturn('attachment');
 
-    $message = Mockery::mock(Webklex\PHPIMAP\Message::class);
+    $message = Mockery::mock(Message::class);
     $message->shouldReceive('getMessageId')->andReturn($messageId);
     $message->shouldReceive('getHeader')->andReturn($header);
     $message->shouldReceive('getRawBody')->andReturn($rawBody);
@@ -68,7 +74,7 @@ function imapMessageFor(string $raw, string $attachmentPayload, string $messageI
     $message->shouldReceive('getHeaders')->andReturn(collect());
     $message->shouldReceive('hasAttachments')->andReturn(true);
     $message->shouldReceive('getAttachments')->andReturn(
-        Webklex\PHPIMAP\Support\AttachmentCollection::make([$attachment])
+        AttachmentCollection::make([$attachment])
     );
 
     return $message;

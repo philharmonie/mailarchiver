@@ -4,7 +4,9 @@ namespace App\Services;
 
 use App\Models\Attachment;
 use App\Models\Email;
+use App\Models\ImapAccount;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Webklex\PHPIMAP\Message;
@@ -199,7 +201,19 @@ class EmailParserService
     public function parseAndStoreFromImap(Message $message): ?Email
     {
         // Get message ID first to check for duplicates
-        $messageId = $message->getMessageId() ?? '<'.Str::uuid().'@mailarchive.local>';
+        $messageId = trim((string) $message->getMessageId());
+        $rawEmail = null;
+
+        // A mail may arrive without a Message-ID, and webklex answers that with
+        // an empty attribute rather than null. Stored as '' the first such mail
+        // made every later one look like its duplicate - and a duplicate is
+        // deleted from the server, so those mails were gone without ever being
+        // archived. Name it after its own bytes instead: different mails stay
+        // apart, and the same mail read twice is still recognised.
+        if ($messageId === '') {
+            $rawEmail = $this->rawEmailFrom($message);
+            $messageId = Email::generateHash($rawEmail).'@mailarchive.local';
+        }
 
         // Check if email already exists
         $existingEmail = Email::where('message_id', $messageId)->first();
@@ -209,9 +223,7 @@ class EmailParserService
         }
 
         // Get raw email for hash and storage (header + body)
-        $rawHeader = $message->getHeader()->raw ?? '';
-        $rawBody = $message->getRawBody();
-        $rawEmail = $rawHeader."\r\n\r\n".$rawBody;
+        $rawEmail ??= $this->rawEmailFrom($message);
 
         // Extract data using IMAP library methods (properly decoded)
         $from = $message->getFrom();
@@ -332,6 +344,14 @@ class EmailParserService
         }
 
         return $email->fresh('attachments');
+    }
+
+    /**
+     * The mail as the server handed it over, header and body.
+     */
+    protected function rawEmailFrom(Message $message): string
+    {
+        return ($message->getHeader()->raw ?? '')."\r\n\r\n".$message->getRawBody();
     }
 
     protected function parseRawEmail(string $rawEmail): array
@@ -637,7 +657,7 @@ class EmailParserService
             $extractedText = self::toUtf8($this->textExtractor->extractText($fullPath, $mimeType));
         }
 
-        \Illuminate\Support\Facades\Log::info('Large attachment stored successfully', [
+        Log::info('Large attachment stored successfully', [
             'email_id' => $email->id,
             'filename' => $filename,
             'size_mb' => round($size / 1024 / 1024, 2),
@@ -689,7 +709,7 @@ class EmailParserService
         }
 
         // Get configured domains from all active IMAP accounts
-        $configuredDomains = \App\Models\ImapAccount::where('is_active', true)
+        $configuredDomains = ImapAccount::where('is_active', true)
             ->get()
             ->map(fn ($account) => $this->extractDomain($account->username))
             ->filter()
