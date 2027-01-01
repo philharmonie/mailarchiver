@@ -42,12 +42,7 @@ class ArchiveEmailsCommand extends Command
 
             $result = $this->processAccount($account, $limit);
 
-            // processAccount returns count or FAILURE constant
-            if ($result === self::FAILURE) {
-                return self::FAILURE;
-            }
-
-            return self::SUCCESS;
+            return $result === null ? self::FAILURE : self::SUCCESS;
         }
 
         // Process all active accounts
@@ -66,7 +61,7 @@ class ArchiveEmailsCommand extends Command
         foreach ($accounts as $account) {
             $result = $this->processAccount($account, $limit);
 
-            if ($result === self::FAILURE) {
+            if ($result === null) {
                 $this->warn("Skipping account '{$account->name}' due to errors.");
 
                 continue;
@@ -80,7 +75,11 @@ class ArchiveEmailsCommand extends Command
         return self::SUCCESS;
     }
 
-    protected function processAccount(ImapAccount $account, ?int $limit): int
+    /**
+     * The number of mails archived, or null when the account failed. Not an
+     * exit code: FAILURE is 1, the same as one archived mail.
+     */
+    protected function processAccount(ImapAccount $account, ?int $limit): ?int
     {
         $this->info("Processing account: {$account->name}");
 
@@ -101,7 +100,7 @@ class ArchiveEmailsCommand extends Command
 
                 $this->line(sprintf('  Total emails in folder: %d', $total));
 
-                return self::SUCCESS;
+                return 0;
             }
 
             $archivedCount = 0;
@@ -144,7 +143,7 @@ class ArchiveEmailsCommand extends Command
             $this->error("  Failed: {$e->getMessage()}");
             $this->error("  Stack trace: {$e->getTraceAsString()}");
 
-            return self::FAILURE;
+            return null;
         }
     }
 }
